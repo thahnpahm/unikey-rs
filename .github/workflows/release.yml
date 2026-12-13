@@ -113,23 +113,23 @@ jobs:
         shell: pwsh
         run: |
           $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "${{ github.event.inputs.tag }}" }
-          $notes = @"
-## UniKey-RS $tag
-
-Bộ gõ tiếng Việt native Windows viết bằng Rust (`windows-sys`, `x86_64-pc-windows-msvc`).
-
-### Tải xuống nhanh (Click là tải)
-- **Bộ cài đặt Windows (`UniKey-RS-Setup-x64.exe`)**: Cài per-user không cần quyền Admin (UAC), tự đăng ký vào **Settings → Apps → Installed apps** và **Start Menu**, kèm trình gỡ cài đặt sạch sẽ.
-- **Bản chạy ngay (`UniKey-RS-Portable-x64.zip`)**: Giải nén và chạy trực tiếp `unikey-rs.exe`.
-
-### Tính năng
-- Kiểu gõ **Telex**, **VNI**, **Simple Telex**
-- Đặt dấu kiểu mới (`hoà, thuý, khoẻ`) & kiểu cũ (`hòa, thúy, khỏe`)
-- Kiểm tra chính tả & tự khôi phục từ tiếng Anh (`class`, `window`, `user`, `software`, ...)
-- Hoàn tác khi gõ lặp (`aa`+`a` → `aa`, `as`+`s` → `as`, `dd`+`d` → `dd`, `w`+`w` → `w`)
-- Gõ tắt (Macro) hỗ trợ giữ kiểu chữ, chuyển mã Clipboard (`Bỏ dấu`, `CHỮ HOA`, `chữ thường`, `TCVN3 → Unicode`, `VNI → Unicode`)
-- Khay hệ thống `V` / `E` (click trái chuyển nhanh, click đúp mở bảng điều khiển, phím tắt `Ctrl+Shift` hoặc `Alt+Z`)
-"@
+          $notes = @(
+            "## UniKey-RS $tag",
+            "",
+            "Bộ gõ tiếng Việt native Windows viết bằng Rust (``windows-sys``, ``x86_64-pc-windows-msvc``).",
+            "",
+            "### Tải xuống nhanh (Click là tải)",
+            "- **Bộ cài đặt Windows (``UniKey-RS-Setup-x64.exe``)**: Cài per-user không cần quyền Admin (UAC), tự đăng ký vào **Settings → Apps → Installed apps** và **Start Menu**, kèm trình gỡ cài đặt sạch sẽ.",
+            "- **Bản chạy ngay (``UniKey-RS-Portable-x64.zip``)**: Giải nén và chạy trực tiếp ``unikey-rs.exe``.",
+            "",
+            "### Tính năng",
+            "- Kiểu gõ **Telex**, **VNI**, **Simple Telex**",
+            "- Đặt dấu kiểu mới (``hoà, thuý, khoẻ``) & kiểu cũ (``hòa, thúy, khỏe``)",
+            "- Kiểm tra chính tả & tự khôi phục từ tiếng Anh (``class``, ``window``, ``user``, ``software``, ...)",
+            "- Hoàn tác khi gõ lặp (``aa``+``a`` → ``aa``, ``as``+``s`` → ``as``, ``dd``+``d`` → ``dd``, ``w``+``w`` → ``w``)",
+            "- Gõ tắt (Macro) hỗ trợ giữ kiểu chữ, chuyển mã Clipboard (``Bỏ dấu``, ``CHỮ HOA``, ``chữ thường``, ``TCVN3 → Unicode``, ``VNI → Unicode``)",
+            "- Khay hệ thống ``V`` / ``E`` (click trái chuyển nhanh, click đúp mở bảng điều khiển, phím tắt ``Ctrl+Shift`` hoặc ``Alt+Z``)"
+          ) -join "`n"
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
           [IO.File]::WriteAllText($notesFile, $notes, (New-Object System.Text.UTF8Encoding($false)))
 
