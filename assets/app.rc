@@ -4,8 +4,8 @@
 #endif
 
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,1,0,0
+PRODUCTVERSION 1,1,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -18,12 +18,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "thahnpahm"
             VALUE "FileDescription", "UniKey-RS - Vietnamese Input Method"
-            VALUE "FileVersion", "1.0.0.0"
+            VALUE "FileVersion", "1.1.0.0"
             VALUE "InternalName", "unikey-rs"
             VALUE "LegalCopyright", "Copyright (c) 2026 thahnpahm"
             VALUE "OriginalFilename", "unikey-rs.exe"
             VALUE "ProductName", "UniKey-RS"
-            VALUE "ProductVersion", "1.0.0"
+            VALUE "ProductVersion", "1.1.0"
         END
     END
     BLOCK "VarFileInfo"

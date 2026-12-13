@@ -1,3 +1,4 @@
+pub mod english;
 pub mod methods;
 pub mod syllable;
 pub mod tables;

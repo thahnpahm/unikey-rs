@@ -5,8 +5,8 @@
 [Setup]
 AppId={{8D6B2A1E-7E4C-4B9A-9D5F-2C1B8A6E4F01}}
 AppName=UniKey-RS
-AppVersion=1.0.0
-AppVerName=UniKey-RS 1.0.0
+AppVersion=1.1.0
+AppVerName=UniKey-RS 1.1.0
 AppPublisher=thahnpahm
 AppPublisherURL=https://github.com/thahnpahm/unikey-rs
 AppSupportURL=https://github.com/thahnpahm/unikey-rs/issues

@@ -1,9 +1,19 @@
 use crate::config::{InputMethod, MacroEntry, ToneStyle};
+use crate::engine::english::{evaluate_word_boundary, BoundaryDecision};
 use crate::engine::syllable::{
     find_tone_index, has_valid_onset_prefix, is_valid_vietnamese_syllable, segment_syllable, VChar,
 };
 use crate::engine::tables::{Tone, VowelMod};
 use crate::macro_engine::expand_macro;
+
+const MAX_BUF: usize = 32;
+
+const EMPTY_VCHAR: VChar = VChar {
+    base: '\0',
+    upper: false,
+    modifier: VowelMod::None,
+    tone: Tone::None,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineAction {
@@ -26,6 +36,7 @@ pub struct EngineConfig {
     pub tone_style: ToneStyle,
     pub spell_check: bool,
     pub auto_restore_english: bool,
+    pub smart_english: bool,
 }
 
 impl Default for EngineConfig {
@@ -35,32 +46,41 @@ impl Default for EngineConfig {
             tone_style: ToneStyle::Modern,
             spell_check: true,
             auto_restore_english: true,
+            smart_english: true,
         }
     }
 }
 
 pub struct VietnameseEngine {
     pub config: EngineConfig,
-    chars: Vec<VChar>,
-    raw_keys: Vec<char>,
-    displayed: Vec<char>,
+    chars: [VChar; MAX_BUF],
+    chars_len: usize,
+    raw_keys: [char; MAX_BUF],
+    raw_keys_len: usize,
+    displayed: [char; MAX_BUF],
+    displayed_len: usize,
     raw_mode: bool,
     current_tone: Tone,
     standalone_w_idx: Option<usize>,
     last_transform: Option<TransformKind>,
+    english_context_streak: u8,
 }
 
 impl VietnameseEngine {
     pub fn new(config: EngineConfig) -> Self {
         Self {
             config,
-            chars: Vec::with_capacity(32),
-            raw_keys: Vec::with_capacity(32),
-            displayed: Vec::with_capacity(32),
+            chars: [EMPTY_VCHAR; MAX_BUF],
+            chars_len: 0,
+            raw_keys: ['\0'; MAX_BUF],
+            raw_keys_len: 0,
+            displayed: ['\0'; MAX_BUF],
+            displayed_len: 0,
             raw_mode: false,
             current_tone: Tone::None,
             standalone_w_idx: None,
             last_transform: None,
+            english_context_streak: 0,
         }
     }
 
@@ -68,71 +88,113 @@ impl VietnameseEngine {
         self.config = config;
     }
 
-    pub fn reset(&mut self) {
-        self.chars.clear();
-        self.raw_keys.clear();
-        self.displayed.clear();
+    #[inline]
+    fn reset_word(&mut self) {
+        self.chars_len = 0;
+        self.raw_keys_len = 0;
+        self.displayed_len = 0;
         self.raw_mode = false;
         self.current_tone = Tone::None;
         self.standalone_w_idx = None;
         self.last_transform = None;
     }
 
-    pub fn current_word(&self) -> String {
-        self.displayed.iter().collect()
+    #[inline]
+    pub fn reset(&mut self) {
+        self.reset_word();
+        self.english_context_streak = 0;
     }
 
+    #[inline(always)]
+    pub fn english_context_streak(&self) -> u8 {
+        self.english_context_streak
+    }
+
+    pub fn current_word(&self) -> String {
+        self.displayed[..self.displayed_len].iter().collect()
+    }
+
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
-        self.displayed.is_empty()
+        self.displayed_len == 0
     }
 
     /// Handles a word-boundary character (space, Enter, punctuation).
-    /// Returns `Some(EngineAction::Replace { .. })` when a macro expands; always resets buffer.
+    /// Returns `Some(EngineAction::Replace { .. })` when a macro expands or smart English
+    /// restores a mixed-language word; resets only the word buffer while preserving
+    /// `english_context_streak`.
     pub fn feed_word_boundary(
         &mut self,
         boundary_char: Option<char>,
         macros: &[MacroEntry],
         macro_enabled: bool,
     ) -> Option<EngineAction> {
-        let action = if macro_enabled && !self.displayed.is_empty() {
-            let word: String = self.displayed.iter().collect();
-            expand_macro(&word, macros).map(|expanded| {
+        if macro_enabled && !macros.is_empty() && self.displayed_len > 0 {
+            let word: String = self.displayed[..self.displayed_len].iter().collect();
+            if let Some(expanded) = expand_macro(&word, macros) {
                 let mut text = expanded;
                 if let Some(bc) = boundary_char {
                     text.push(bc);
                 }
-                EngineAction::Replace {
-                    backspaces: self.displayed.len(),
-                    text,
+                let backspaces = self.displayed_len;
+                self.reset();
+                return Some(EngineAction::Replace { backspaces, text });
+            }
+        }
+
+        if self.config.smart_english && self.chars_len > 0 {
+            let was_transformed = self.was_transformed();
+            let raw = &self.raw_keys[..self.raw_keys_len];
+            let chars = &self.chars[..self.chars_len];
+            match evaluate_word_boundary(raw, chars, was_transformed, self.english_context_streak) {
+                BoundaryDecision::RestoreEnglish => {
+                    self.english_context_streak = self.english_context_streak.saturating_add(1);
+                    let mut text = String::with_capacity(self.raw_keys_len + 1);
+                    for &c in raw {
+                        text.push(c);
+                    }
+                    if let Some(bc) = boundary_char {
+                        text.push(bc);
+                    }
+                    let backspaces = self.displayed_len;
+                    self.reset_word();
+                    return Some(EngineAction::Replace { backspaces, text });
                 }
-            })
-        } else {
-            None
-        };
-        self.reset();
-        action
+                BoundaryDecision::KeepEnglish => {
+                    self.english_context_streak = self.english_context_streak.saturating_add(1);
+                }
+                BoundaryDecision::VietnameseWithDiacritics => {
+                    self.english_context_streak = 0;
+                }
+                BoundaryDecision::Neutral => {}
+            }
+        }
+
+        self.reset_word();
+        None
     }
 
     pub fn feed_backspace(&mut self) {
-        if self.chars.is_empty() {
-            self.reset();
+        if self.chars_len == 0 {
+            self.reset_word();
             return;
         }
-        let removed_idx = self.chars.len() - 1;
-        self.chars.pop();
-        self.displayed.pop();
-        if !self.raw_keys.is_empty() {
-            self.raw_keys.pop();
+        let removed_idx = self.chars_len - 1;
+        self.chars_len -= 1;
+        if self.displayed_len > 0 {
+            self.displayed_len -= 1;
+        }
+        if self.raw_keys_len > 0 {
+            self.raw_keys_len -= 1;
         }
         if self.standalone_w_idx == Some(removed_idx) {
             self.standalone_w_idx = None;
         }
-        if self.chars.is_empty() {
-            self.reset();
+        if self.chars_len == 0 {
+            self.reset_word();
             return;
         }
-        self.current_tone = self
-            .chars
+        self.current_tone = self.chars[..self.chars_len]
             .iter()
             .map(|c| c.tone)
             .find(|&t| t != Tone::None)
@@ -140,47 +202,89 @@ impl VietnameseEngine {
         self.last_transform = None;
     }
 
+    #[inline]
     pub fn feed_char(&mut self, ch: char) -> EngineAction {
-        self.raw_keys.push(ch);
-
-        if self.raw_mode {
-            self.chars.push(VChar::plain(ch));
-            return self.compute_diff_and_commit(ch);
+        if self.raw_keys_len < MAX_BUF {
+            self.raw_keys[self.raw_keys_len] = ch;
+            self.raw_keys_len += 1;
         }
 
-        // Prevent infinite words from growing unboundedly
-        if self.chars.len() >= 24 {
-            self.chars.push(VChar::plain(ch));
-            return self.compute_diff_and_commit(ch);
+        if self.raw_mode || self.chars_len >= 24 {
+            if self.chars_len < MAX_BUF {
+                self.chars[self.chars_len] = VChar::plain(ch);
+                self.chars_len += 1;
+                self.displayed[self.displayed_len] = ch;
+                self.displayed_len += 1;
+            }
+            return EngineAction::PassThrough;
         }
 
         let lower = ch.to_ascii_lowercase();
-        let onset_ok = !self.config.spell_check || has_valid_onset_prefix(&self.chars);
+        let is_transform_key = match self.config.input_method {
+            InputMethod::Telex => {
+                (self.chars_len > 0 || lower == 'w')
+                    && matches!(
+                        lower,
+                        'd' | 'a' | 'e' | 'o' | 'w' | 's' | 'f' | 'r' | 'x' | 'j' | 'z'
+                    )
+            }
+            InputMethod::SimpleTelex => {
+                self.chars_len > 0
+                    && matches!(
+                        lower,
+                        'd' | 'a' | 'e' | 'o' | 'w' | 's' | 'f' | 'r' | 'x' | 'j' | 'z'
+                    )
+            }
+            InputMethod::Vni => self.chars_len > 0 && matches!(lower, '0'..='9'),
+        };
 
-        if onset_ok {
-            if let Some(action) = self.try_transform(ch, lower) {
-                return action;
+        if is_transform_key {
+            let onset_ok = !self.config.spell_check
+                || has_valid_onset_prefix(&self.chars[..self.chars_len]);
+            if onset_ok {
+                if let Some(action) = self.try_transform(ch, lower) {
+                    return action;
+                }
             }
         }
 
         // Literal character append
-        self.chars.push(VChar::plain(ch));
+        self.chars[self.chars_len] = VChar::plain(ch);
+        self.chars_len += 1;
         self.last_transform = None;
 
+        let mut changed = false;
         if self.current_tone != Tone::None {
             self.reposition_tone();
+            changed = true;
         }
 
         // Check English auto-restore if a transformation had already occurred in this word
         if self.config.spell_check && self.config.auto_restore_english && self.was_transformed() {
-            if !is_valid_vietnamese_syllable(&self.chars) {
+            if !is_valid_vietnamese_syllable(&self.chars[..self.chars_len]) {
                 self.restore_raw_word();
+                changed = true;
             }
+        }
+
+        if !changed {
+            self.displayed[self.displayed_len] = ch;
+            self.displayed_len += 1;
+            return EngineAction::PassThrough;
         }
 
         self.compute_diff_and_commit(ch)
     }
 
+    #[inline]
+    fn push_plain_char(&mut self, ch: char) {
+        if self.chars_len < MAX_BUF {
+            self.chars[self.chars_len] = VChar::plain(ch);
+            self.chars_len += 1;
+        }
+    }
+
+    #[inline]
     fn try_transform(&mut self, ch: char, lower: char) -> Option<EngineAction> {
         match self.config.input_method {
             InputMethod::Telex => self.try_telex(ch, lower, true),
@@ -189,6 +293,7 @@ impl VietnameseEngine {
         }
     }
 
+    #[inline]
     fn try_telex(&mut self, ch: char, lower: char, allow_standalone_w: bool) -> Option<EngineAction> {
         // 1. Stroke: 'd' -> 'đ'
         if lower == 'd' {
@@ -221,6 +326,7 @@ impl VietnameseEngine {
         None
     }
 
+    #[inline]
     fn try_vni(&mut self, ch: char, lower: char) -> Option<EngineAction> {
         match lower {
             '9' => self.apply_stroke(ch),
@@ -238,19 +344,20 @@ impl VietnameseEngine {
     }
 
     fn apply_stroke(&mut self, ch: char) -> Option<EngineAction> {
+        let chars = &self.chars[..self.chars_len];
         let target_idx = if self.config.spell_check {
-            if self.chars.first().map(|c| c.base) == Some('d') {
+            if chars.first().map(|c| c.base) == Some('d') {
                 Some(0)
             } else {
                 None
             }
         } else {
-            self.chars.iter().rposition(|c| c.base == 'd')
+            chars.iter().rposition(|c| c.base == 'd')
         }?;
 
         if self.chars[target_idx].modifier == VowelMod::Stroke {
             self.chars[target_idx].modifier = VowelMod::None;
-            self.chars.push(VChar::plain(ch));
+            self.push_plain_char(ch);
             self.raw_mode = true;
             self.last_transform = None;
             return Some(self.compute_diff_and_commit(ch));
@@ -262,9 +369,9 @@ impl VietnameseEngine {
     }
 
     fn apply_circumflex(&mut self, ch: char, target_base: char) -> Option<EngineAction> {
-        let parts = segment_syllable(&self.chars);
+        let parts = segment_syllable(&self.chars[..self.chars_len]);
         let idx = parts
-            .vowel_indices
+            .vowels()
             .iter()
             .rev()
             .copied()
@@ -272,7 +379,7 @@ impl VietnameseEngine {
 
         if self.chars[idx].modifier == VowelMod::Circumflex {
             self.chars[idx].modifier = VowelMod::None;
-            self.chars.push(VChar::plain(ch));
+            self.push_plain_char(ch);
             self.raw_mode = true;
             self.last_transform = None;
             self.reposition_tone();
@@ -286,9 +393,9 @@ impl VietnameseEngine {
     }
 
     fn apply_circumflex_any(&mut self, ch: char) -> Option<EngineAction> {
-        let parts = segment_syllable(&self.chars);
+        let parts = segment_syllable(&self.chars[..self.chars_len]);
         let idx = parts
-            .vowel_indices
+            .vowels()
             .iter()
             .rev()
             .copied()
@@ -296,7 +403,7 @@ impl VietnameseEngine {
 
         if self.chars[idx].modifier == VowelMod::Circumflex {
             self.chars[idx].modifier = VowelMod::None;
-            self.chars.push(VChar::plain(ch));
+            self.push_plain_char(ch);
             self.raw_mode = true;
             self.last_transform = None;
             self.reposition_tone();
@@ -310,8 +417,8 @@ impl VietnameseEngine {
     }
 
     fn apply_horn_or_breve(&mut self, ch: char, allow_standalone_w: bool) -> Option<EngineAction> {
-        let parts = segment_syllable(&self.chars);
-        let vowels = &parts.vowel_indices;
+        let parts = segment_syllable(&self.chars[..self.chars_len]);
+        let vowels = parts.vowels();
 
         // 1. Check adjacent `uo` pair in nucleus
         for w in vowels.windows(2) {
@@ -322,7 +429,7 @@ impl VietnameseEngine {
                     (VowelMod::Horn, VowelMod::Horn) => {
                         self.chars[i0].modifier = VowelMod::None;
                         self.chars[i1].modifier = VowelMod::None;
-                        self.chars.push(VChar::plain(ch));
+                        self.push_plain_char(ch);
                         self.raw_mode = true;
                         self.last_transform = None;
                         self.reposition_tone();
@@ -346,7 +453,7 @@ impl VietnameseEngine {
             if self.chars[i0].base == 'o' && self.chars[i1].base == 'a' {
                 if self.chars[i1].modifier == VowelMod::Breve {
                     self.chars[i1].modifier = VowelMod::None;
-                    self.chars.push(VChar::plain(ch));
+                    self.push_plain_char(ch);
                     self.raw_mode = true;
                     self.last_transform = None;
                 } else {
@@ -365,7 +472,7 @@ impl VietnameseEngine {
             if self.chars[i0].base == 'u' && self.chars[i1].base == 'a' {
                 if self.chars[i0].modifier == VowelMod::Horn {
                     self.chars[i0].modifier = VowelMod::None;
-                    self.chars.push(VChar::plain(ch));
+                    self.push_plain_char(ch);
                     self.raw_mode = true;
                     self.last_transform = None;
                 } else {
@@ -400,8 +507,7 @@ impl VietnameseEngine {
                         tone: Tone::None,
                     };
                     self.standalone_w_idx = None;
-                    self.current_tone = self
-                        .chars
+                    self.current_tone = self.chars[..self.chars_len]
                         .iter()
                         .map(|c| c.tone)
                         .find(|&t| t != Tone::None)
@@ -412,7 +518,7 @@ impl VietnameseEngine {
                 }
 
                 self.chars[idx].modifier = VowelMod::None;
-                self.chars.push(VChar::plain(ch));
+                self.push_plain_char(ch);
                 self.raw_mode = true;
                 self.last_transform = None;
                 self.reposition_tone();
@@ -427,15 +533,16 @@ impl VietnameseEngine {
 
         // 5. Standalone `w` -> `ư` (full Telex only, when no vowels exist yet)
         if allow_standalone_w && vowels.is_empty() {
-            let onset: String = self.chars.iter().map(|c| c.base).collect();
-            if onset != "q" {
-                let new_idx = self.chars.len();
-                self.chars.push(VChar {
+            let is_q = self.chars_len == 1 && self.chars[0].base == 'q';
+            if !is_q {
+                let new_idx = self.chars_len;
+                self.chars[new_idx] = VChar {
                     base: 'u',
                     upper: ch.is_ascii_uppercase(),
                     modifier: VowelMod::Horn,
                     tone: Tone::None,
-                });
+                };
+                self.chars_len += 1;
                 self.standalone_w_idx = Some(new_idx);
                 self.last_transform = Some(TransformKind::StandaloneW(new_idx));
                 return Some(self.compute_diff_and_commit(ch));
@@ -446,8 +553,8 @@ impl VietnameseEngine {
     }
 
     fn apply_vni_horn(&mut self, ch: char) -> Option<EngineAction> {
-        let parts = segment_syllable(&self.chars);
-        let vowels = &parts.vowel_indices;
+        let parts = segment_syllable(&self.chars[..self.chars_len]);
+        let vowels = parts.vowels();
 
         // Check `uo` pair -> `ươ`
         for w in vowels.windows(2) {
@@ -459,7 +566,7 @@ impl VietnameseEngine {
                 {
                     self.chars[i0].modifier = VowelMod::None;
                     self.chars[i1].modifier = VowelMod::None;
-                    self.chars.push(VChar::plain(ch));
+                    self.push_plain_char(ch);
                     self.raw_mode = true;
                     self.last_transform = None;
                 } else {
@@ -479,7 +586,7 @@ impl VietnameseEngine {
             if self.chars[i0].base == 'u' && self.chars[i1].base == 'a' {
                 if self.chars[i0].modifier == VowelMod::Horn {
                     self.chars[i0].modifier = VowelMod::None;
-                    self.chars.push(VChar::plain(ch));
+                    self.push_plain_char(ch);
                     self.raw_mode = true;
                     self.last_transform = None;
                 } else {
@@ -499,7 +606,7 @@ impl VietnameseEngine {
 
         if self.chars[idx].modifier == VowelMod::Horn {
             self.chars[idx].modifier = VowelMod::None;
-            self.chars.push(VChar::plain(ch));
+            self.push_plain_char(ch);
             self.raw_mode = true;
             self.last_transform = None;
         } else {
@@ -511,9 +618,9 @@ impl VietnameseEngine {
     }
 
     fn apply_vni_breve(&mut self, ch: char) -> Option<EngineAction> {
-        let parts = segment_syllable(&self.chars);
+        let parts = segment_syllable(&self.chars[..self.chars_len]);
         let idx = parts
-            .vowel_indices
+            .vowels()
             .iter()
             .rev()
             .copied()
@@ -521,7 +628,7 @@ impl VietnameseEngine {
 
         if self.chars[idx].modifier == VowelMod::Breve {
             self.chars[idx].modifier = VowelMod::None;
-            self.chars.push(VChar::plain(ch));
+            self.push_plain_char(ch);
             self.raw_mode = true;
             self.last_transform = None;
         } else {
@@ -533,7 +640,7 @@ impl VietnameseEngine {
     }
 
     fn apply_tone(&mut self, ch: char, tone: Tone) -> Option<EngineAction> {
-        let tone_idx = find_tone_index(&self.chars, self.config.tone_style)?;
+        let tone_idx = find_tone_index(&self.chars[..self.chars_len], self.config.tone_style)?;
 
         // `z` or `0` removes tone if one exists; otherwise stays literal
         if tone == Tone::None {
@@ -550,7 +657,7 @@ impl VietnameseEngine {
         if self.current_tone == tone {
             self.clear_all_tones();
             self.current_tone = Tone::None;
-            self.chars.push(VChar::plain(ch));
+            self.push_plain_char(ch);
             self.raw_mode = true;
             self.last_transform = None;
             return Some(self.compute_diff_and_commit(ch));
@@ -574,7 +681,7 @@ impl VietnameseEngine {
 
         // If stopped coda is already present and tone is incompatible, restore English
         if self.config.spell_check && self.config.auto_restore_english {
-            if !is_valid_vietnamese_syllable(&self.chars) {
+            if !is_valid_vietnamese_syllable(&self.chars[..self.chars_len]) {
                 self.restore_raw_word();
             }
         }
@@ -582,68 +689,86 @@ impl VietnameseEngine {
         Some(self.compute_diff_and_commit(ch))
     }
 
+    #[inline]
     fn clear_all_tones(&mut self) {
-        for c in &mut self.chars {
+        for c in &mut self.chars[..self.chars_len] {
             c.tone = Tone::None;
         }
     }
 
+    #[inline]
     fn reposition_tone(&mut self) {
         if self.current_tone == Tone::None {
             return;
         }
         self.clear_all_tones();
-        if let Some(idx) = find_tone_index(&self.chars, self.config.tone_style) {
+        if let Some(idx) = find_tone_index(&self.chars[..self.chars_len], self.config.tone_style) {
             self.chars[idx].tone = self.current_tone;
         }
     }
 
+    #[inline]
     fn was_transformed(&self) -> bool {
-        if self.chars.len() != self.raw_keys.len() {
+        if self.chars_len != self.raw_keys_len {
             return true;
         }
-        for (vc, &raw) in self.chars.iter().zip(self.raw_keys.iter()) {
-            if vc.to_char() != raw {
+        for i in 0..self.chars_len {
+            if self.chars[i].to_char() != self.raw_keys[i] {
                 return true;
             }
         }
         false
     }
 
+    #[inline]
     fn restore_raw_word(&mut self) {
-        self.chars = self.raw_keys.iter().map(|&c| VChar::plain(c)).collect();
+        for i in 0..self.raw_keys_len {
+            self.chars[i] = VChar::plain(self.raw_keys[i]);
+        }
+        self.chars_len = self.raw_keys_len;
         self.current_tone = Tone::None;
         self.standalone_w_idx = None;
         self.raw_mode = true;
         self.last_transform = None;
     }
 
+    #[inline]
     fn compute_diff_and_commit(&mut self, original_ch: char) -> EngineAction {
-        let new_rendered: Vec<char> = self.chars.iter().map(|c| c.to_char()).collect();
-        let common = self
-            .displayed
-            .iter()
-            .zip(new_rendered.iter())
-            .take_while(|(a, b)| a == b)
-            .count();
+        let new_len = self.chars_len;
+        let mut new_rendered = ['\0'; MAX_BUF];
+        for i in 0..new_len {
+            new_rendered[i] = self.chars[i].to_char();
+        }
 
-        let backspaces = self.displayed.len() - common;
-        let insert: String = new_rendered[common..].iter().collect();
+        let old_len = self.displayed_len;
+        let min_len = old_len.min(new_len);
+        let mut common = 0;
+        while common < min_len && self.displayed[common] == new_rendered[common] {
+            common += 1;
+        }
+
+        let backspaces = old_len - common;
+        let insert_len = new_len - common;
 
         // Fast path: nothing on screen changed except appending `original_ch`
-        if backspaces == 0 && insert.chars().count() == 1 && insert.chars().next() == Some(original_ch) {
-            self.displayed = new_rendered;
+        if backspaces == 0 && insert_len == 1 && new_rendered[common] == original_ch {
+            self.displayed[common] = original_ch;
+            self.displayed_len = new_len;
             return EngineAction::PassThrough;
         }
 
-        self.displayed = new_rendered;
-        EngineAction::Replace {
-            backspaces,
-            text: insert,
+        self.displayed[..new_len].copy_from_slice(&new_rendered[..new_len]);
+        self.displayed_len = new_len;
+
+        let mut text = String::with_capacity(insert_len * 3);
+        for &c in &new_rendered[common..new_len] {
+            text.push(c);
         }
+        EngineAction::Replace { backspaces, text }
     }
 }
 
+#[inline(always)]
 fn telex_tone(lower: char) -> Option<Tone> {
     match lower {
         's' => Some(Tone::Acute),

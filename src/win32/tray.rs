@@ -23,6 +23,7 @@ pub const ID_TRAY_METHOD_TELEX: usize = 2003;
 pub const ID_TRAY_METHOD_VNI: usize = 2004;
 pub const ID_TRAY_METHOD_SIMPLE_TELEX: usize = 2005;
 pub const ID_TRAY_CLIP_REMOVE_MARKS: usize = 2006;
+pub const ID_TRAY_CHECK_UPDATE: usize = 2007;
 pub const ID_TRAY_EXIT: usize = 2099;
 
 pub fn add_tray_icon(hwnd: HWND, hicon: HICON, config: &AppConfig) {
@@ -68,7 +69,10 @@ fn build_nid(hwnd: HWND, hicon: HICON, config: &AppConfig) -> NOTIFYICONDATAW {
         InputMethod::Vni => "VNI",
         InputMethod::SimpleTelex => "Simple Telex",
     };
-    let tip = format!("UniKey-RS v1.0.0 - {mode_str} [{method_str}]");
+    let tip = format!(
+        "UniKey-RS v{} - {mode_str} [{method_str}]",
+        env!("CARGO_PKG_VERSION")
+    );
     let wide = to_wide(&tip);
     let copy_len = wide.len().min(nid.szTip.len() - 1);
     nid.szTip[..copy_len].copy_from_slice(&wide[..copy_len]);
@@ -93,6 +97,7 @@ pub fn show_tray_menu(hwnd: HWND, config: &AppConfig) {
         let vni_label = to_wide("Kiểu gõ: VNI");
         let simple_telex_label = to_wide("Kiểu gõ: Simple Telex");
         let clip_label = to_wide("Bỏ dấu văn bản trong Clipboard");
+        let update_label = to_wide("Kiểm tra cập nhật...");
         let exit_label = to_wide("Kết thúc");
 
         AppendMenuW(hmenu, MF_STRING, ID_TRAY_TOGGLE_ENABLED, toggle_label.as_ptr());
@@ -121,6 +126,7 @@ pub fn show_tray_menu(hwnd: HWND, config: &AppConfig) {
         AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
         AppendMenuW(hmenu, MF_STRING, ID_TRAY_CLIP_REMOVE_MARKS, clip_label.as_ptr());
         AppendMenuW(hmenu, MF_SEPARATOR, 0, ptr::null());
+        AppendMenuW(hmenu, MF_STRING, ID_TRAY_CHECK_UPDATE, update_label.as_ptr());
         AppendMenuW(hmenu, MF_STRING, ID_TRAY_EXIT, exit_label.as_ptr());
 
         let mut pt = POINT { x: 0, y: 0 };

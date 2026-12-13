@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.svg" width="88" height="88" alt="UniKey-RS Logo">
+</p>
+
 # UniKey-RS
 
 Bộ gõ tiếng Việt thuần Rust cho Windows, viết lại gọn nhẹ theo kiến trúc Win32 native (`windows-sys`), không cần runtime ngoài.
@@ -18,6 +22,7 @@ Bộ gõ tiếng Việt thuần Rust cho Windows, viết lại gọn nhẹ theo 
 - **Gõ tắt (Macro)**: Mở rộng từ viết tắt theo dấu phân tách từ, tự giữ kiểu chữ HOA / Title Case.
 - **Chuyển mã Clipboard**: Bỏ dấu, CHỮ HOA, chữ thường, TCVN3 → Unicode, VNI Windows → Unicode.
 - **System Tray & Phím tắt**: Biểu tượng khay hệ thống `V` (đỏ) / `E` (xanh) — click trái để chuyển nhanh `V`/`E`, click đúp để mở bảng điều khiển, phím tắt `Ctrl + Shift` hoặc `Alt + Z`, lưu cấu hình tại `%APPDATA%\unikey-rs\config.json`.
+- **Tự động kiểm tra cập nhật**: Kiểm tra phiên bản mới từ GitHub Releases và hỗ trợ tải, cài đặt trực tiếp từ giao diện hoặc menu khay hệ thống.
 
 ## Gỡ cài đặt
 Nếu cài bằng `UniKey-RS-Setup-x64.exe`, bạn có thể gỡ sạch tại **Settings → Apps → Installed apps → UniKey-RS → Uninstall** hoặc từ Start Menu (**Gỡ cài đặt UniKey-RS**).

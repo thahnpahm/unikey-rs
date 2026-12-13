@@ -75,6 +75,8 @@ pub struct AppConfig {
     pub macro_enabled: bool,
     pub macros: Vec<MacroEntry>,
     pub start_with_windows: bool,
+    pub auto_check_updates: bool,
+    pub smart_english: bool,
 }
 
 impl Default for AppConfig {
@@ -89,6 +91,8 @@ impl Default for AppConfig {
             macro_enabled: true,
             macros: Vec::new(),
             start_with_windows: false,
+            auto_check_updates: true,
+            smart_english: true,
         }
     }
 }

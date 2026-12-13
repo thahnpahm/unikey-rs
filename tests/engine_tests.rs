@@ -36,6 +36,7 @@ fn type_telex(keys: &str, tone_style: ToneStyle) -> String {
         tone_style,
         spell_check: true,
         auto_restore_english: true,
+        smart_english: true,
     });
     simulate_typing(&mut engine, keys)
 }
@@ -46,6 +47,7 @@ fn type_simple_telex(keys: &str) -> String {
         tone_style: ToneStyle::Modern,
         spell_check: true,
         auto_restore_english: true,
+        smart_english: true,
     });
     simulate_typing(&mut engine, keys)
 }
@@ -56,6 +58,7 @@ fn type_vni(keys: &str, tone_style: ToneStyle) -> String {
         tone_style,
         spell_check: true,
         auto_restore_english: true,
+        smart_english: true,
     });
     simulate_typing(&mut engine, keys)
 }
@@ -258,6 +261,8 @@ fn config_roundtrip_serialization() {
             value: "Hồ Chí Minh".to_string(),
         }],
         start_with_windows: true,
+        auto_check_updates: true,
+        smart_english: true,
     };
     let json = serde_json::to_string(&cfg).expect("serialize config");
     let decoded: AppConfig = serde_json::from_str(&json).expect("deserialize config");
