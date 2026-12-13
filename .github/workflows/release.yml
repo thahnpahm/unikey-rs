@@ -38,12 +38,15 @@ jobs:
         shell: pwsh
 
       - name: Sign unikey-rs.exe (when code signing secret is configured)
-        if: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 != '' }}
         env:
           PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
           PFX_PASS: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
         shell: pwsh
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:PFX_B64)) {
+            Write-Host "No WINDOWS_SIGN_PFX_BASE64 secret configured; skipping exe signing."
+            exit 0
+          }
           $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
           [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:PFX_B64))
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
@@ -70,12 +73,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Sign Installer (when code signing secret is configured)
-        if: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 != '' }}
         env:
           PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
           PFX_PASS: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
         shell: pwsh
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:PFX_B64)) {
+            Write-Host "No WINDOWS_SIGN_PFX_BASE64 secret configured; skipping installer signing."
+            exit 0
+          }
           $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
           & $signtool sign /f $pfxPath /p $env:PFX_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist\UniKey-RS-Setup-x64.exe"
@@ -106,7 +112,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "${{ inputs.tag }}" }
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "${{ github.event.inputs.tag }}" }
           $notes = @"
 ## UniKey-RS $tag
 
