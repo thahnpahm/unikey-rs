@@ -1,0 +1,136 @@
+name: Release Windows x64
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: false
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Setup Rust toolchain (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Run unit tests
+        run: cargo test --locked --target x86_64-pc-windows-msvc
+        shell: pwsh
+
+      - name: Build release binary
+        run: cargo build --release --target x86_64-pc-windows-msvc
+        shell: pwsh
+
+      - name: Sign unikey-rs.exe (when code signing secret is configured)
+        if: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 != '' }}
+        env:
+          PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          PFX_PASS: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+        shell: pwsh
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:PFX_B64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found" }
+          & $signtool sign /f $pfxPath /p $env:PFX_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "target\x86_64-pc-windows-msvc\release\unikey-rs.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "ISCC.exe not found after installation"
+          }
+
+      - name: Build Windows Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          & $iscc "/DSourceExe=..\target\x86_64-pc-windows-msvc\release\unikey-rs.exe" "installer\unikey-rs.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Sign Installer (when code signing secret is configured)
+        if: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 != '' }}
+        env:
+          PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          PFX_PASS: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+        shell: pwsh
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          & $signtool sign /f $pfxPath /p $env:PFX_PASS /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist\UniKey-RS-Setup-x64.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+
+      - name: Create Portable ZIP & Checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist\portable" | Out-Null
+          Copy-Item "target\x86_64-pc-windows-msvc\release\unikey-rs.exe" "dist\portable\unikey-rs.exe"
+          Copy-Item "README.md" "dist\portable\README.md"
+          Copy-Item "LICENSE" "dist\portable\LICENSE"
+          Compress-Archive -Path "dist\portable\*" -DestinationPath "dist\UniKey-RS-Portable-x64.zip" -Force
+          Remove-Item "dist\portable" -Recurse -Force
+
+          $hashes = @(
+            "UniKey-RS-Setup-x64.exe",
+            "UniKey-RS-Portable-x64.zip"
+          ) | ForEach-Object {
+            $h = (Get-FileHash (Join-Path "dist" $_) -Algorithm SHA256).Hash.ToLower()
+            "$h  $_"
+          }
+          [IO.File]::WriteAllLines((Join-Path (Resolve-Path "dist").Path "SHA256SUMS.txt"), $hashes)
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "${{ inputs.tag }}" }
+          $notes = @"
+## UniKey-RS $tag
+
+Bộ gõ tiếng Việt native Windows viết bằng Rust (`windows-sys`, `x86_64-pc-windows-msvc`).
+
+### Tải xuống nhanh (Click là tải)
+- **Bộ cài đặt Windows (`UniKey-RS-Setup-x64.exe`)**: Cài per-user không cần quyền Admin (UAC), tự đăng ký vào **Settings → Apps → Installed apps** và **Start Menu**, kèm trình gỡ cài đặt sạch sẽ.
+- **Bản chạy ngay (`UniKey-RS-Portable-x64.zip`)**: Giải nén và chạy trực tiếp `unikey-rs.exe`.
+
+### Tính năng
+- Kiểu gõ **Telex**, **VNI**, **Simple Telex**
+- Đặt dấu kiểu mới (`hoà, thuý, khoẻ`) & kiểu cũ (`hòa, thúy, khỏe`)
+- Kiểm tra chính tả & tự khôi phục từ tiếng Anh (`class`, `window`, `user`, `software`, ...)
+- Hoàn tác khi gõ lặp (`aa`+`a` → `aa`, `as`+`s` → `as`, `dd`+`d` → `dd`, `w`+`w` → `w`)
+- Gõ tắt (Macro) hỗ trợ giữ kiểu chữ, chuyển mã Clipboard (`Bỏ dấu`, `CHỮ HOA`, `chữ thường`, `TCVN3 → Unicode`, `VNI → Unicode`)
+- Khay hệ thống `V` / `E` (click trái chuyển nhanh, click đúp mở bảng điều khiển, phím tắt `Ctrl+Shift` hoặc `Alt+Z`)
+"@
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          [IO.File]::WriteAllText($notesFile, $notes, (New-Object System.Text.UTF8Encoding($false)))
+
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag "dist\UniKey-RS-Setup-x64.exe" "dist\UniKey-RS-Portable-x64.zip" "dist\SHA256SUMS.txt" --clobber
+            gh release edit $tag --title "UniKey-RS $tag" --notes-file $notesFile
+          } else {
+            gh release create $tag "dist\UniKey-RS-Setup-x64.exe" "dist\UniKey-RS-Portable-x64.zip" "dist\SHA256SUMS.txt" --title "UniKey-RS $tag" --notes-file $notesFile
+          }
